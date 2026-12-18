@@ -1,17 +1,9 @@
 import { NextResponse } from "next/server";
-import {
-  extractVideoId,
-  getTranscript,
-  getTitle
-} from "@/lib/youtube";
+import { extractVideoId, getTranscript, getTitle } from "@/lib/youtube";
 import { chunkText } from "@/lib/chunk";
 import { chat } from "@/lib/llm";
 import { transcribeFromAudio } from "@/lib/audio";
 
-export const runtime = "nodejs";
-
-// Vercel Fluid Compute supports up to 300 seconds on Hobby.
-// The project must have Fluid Compute enabled.
 export const maxDuration = 300;
 
 const FORMAT = `Write the summary as plain text (no markdown symbols like ** or #), using exactly these sections:
@@ -28,134 +20,68 @@ Several short paragraphs that follow the video's order.
 TAKEAWAYS
 - 3 to 5 practical or memorable conclusions.`;
 
-export async function POST(request) {
+export async function POST(req) {
   try {
-    const body = await request.json().catch(() => null);
-    const url = typeof body?.url === "string" ? body.url.trim() : "";
-
-    if (!url) {
-      return NextResponse.json(
-        { error: "Please provide a YouTube URL." },
-        { status: 400 }
-      );
-    }
-
+    const { url } = await req.json();
     const videoId = extractVideoId(url);
-
     if (!videoId) {
-      return NextResponse.json(
-        { error: "That doesn't look like a valid YouTube link." },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "That doesn't look like a YouTube link." }, { status: 400 });
     }
 
-    let transcript = "";
-    let title = "";
+    let transcript;
+    let title;
     let method = "captions";
-    let captionError = null;
-
-    // First attempt: captions.
     try {
       transcript = await getTranscript(videoId);
       title = await getTitle(videoId);
-    } catch (error) {
-      captionError = error;
-      console.warn("[summarize] Caption extraction failed:", {
-        name: error?.name,
-        message: error?.message
-      });
-    }
-
-    // Second attempt: download audio and transcribe it.
-    if (!transcript) {
+    } catch {
+      // No captions: fall back to downloading the audio and transcribing it with Whisper.
       try {
-        const audioResult = await transcribeFromAudio(videoId);
-        transcript = audioResult.transcript;
-        title = audioResult.title;
+        const result = await transcribeFromAudio(videoId);
+        transcript = result.transcript;
+        title = result.title;
         method = "audio";
-      } catch (audioError) {
-        console.error("[summarize] Audio fallback failed:", {
-          name: audioError?.name,
-          message: audioError?.message
-        });
-
-        return NextResponse.json(
-          {
-            error:
-              `Could not retrieve captions or transcribe audio. ` +
-              `Caption error: ${captionError?.message || "Unknown caption error"}. ` +
-              `Audio error: ${audioError?.message || "Unknown audio error"}.`
-          },
-          { status: 422 }
-        );
+      } catch (e) {
+        return NextResponse.json({ error: e.message }, { status: 422 });
       }
     }
 
-    // Condense long transcripts before creating the final summary.
     let source = transcript;
-
+    // Long video: summarise each chunk first (map), then combine the notes (reduce).
     if (transcript.length > 12000) {
       const chunks = chunkText(transcript, 9000);
       const notes = [];
-
-      for (let index = 0; index < chunks.length; index += 1) {
-        const note = await chat(
-          [
-            {
-              role: "system",
-              content:
-                "You take dense notes on one part of a video transcript. Keep every important fact, name, number and argument. Use plain text bullets and no filler."
-            },
-            {
-              role: "user",
-              content: `Part ${index + 1} of ${chunks.length}:\n\n${chunks[index]}`
-            }
-          ],
-          { max_tokens: 700 }
+      for (let i = 0; i < chunks.length; i++) {
+        notes.push(
+          await chat(
+            [
+              {
+                role: "system",
+                content:
+                  "You take dense notes on one part of a video transcript. Keep every important fact, name, number and argument. Plain text bullets, no filler.",
+              },
+              { role: "user", content: `Part ${i + 1} of ${chunks.length}:\n\n${chunks[i]}` },
+            ],
+            { max_tokens: 700 }
+          )
         );
-
-        notes.push(note);
       }
-
-      source = notes
-        .map((note, index) => `Notes, part ${index + 1}:\n${note}`)
-        .join("\n\n");
+      source = notes.map((n, i) => `Notes, part ${i + 1}:\n${n}`).join("\n\n");
     }
 
     const summary = await chat(
       [
         {
           role: "system",
-          content: `You summarise YouTube videos accurately using only the provided material. ${FORMAT}`
+          content: `You summarise YouTube videos accurately using only the provided material. ${FORMAT}`,
         },
-        {
-          role: "user",
-          content: `Video title: ${title}\n\n${source}`
-        }
+        { role: "user", content: `Video title: ${title}\n\n${source}` },
       ],
       { max_tokens: 1400 }
     );
 
-    return NextResponse.json({
-      videoId,
-      title,
-      summary,
-      transcript,
-      method
-    });
-  } catch (error) {
-    console.error("[summarize] Request failed:", {
-      name: error?.name,
-      message: error?.message,
-      stack: error?.stack
-    });
-
-    return NextResponse.json(
-      {
-        error:
-          error?.message || "Something went wrong while summarizing the video."
-      },
-      { status: 500 }
-    );
+    return NextResponse.json({ videoId, title, summary, transcript, method });
+  } catch (e) {
+    return NextResponse.json({ error: e.message || "Something went wrong." }, { status: 500 });
   }
 }
