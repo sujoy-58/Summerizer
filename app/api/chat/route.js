@@ -2,56 +2,88 @@ import { NextResponse } from "next/server";
 import { retrieve } from "@/lib/chunk";
 import { chat } from "@/lib/llm";
 
+export const runtime = "nodejs";
 export const maxDuration = 60;
 
-export async function POST(req) {
+export async function POST(request) {
   try {
-    const {
-      question,
-      title,
-      summary,
-      transcript,
-      history = [],
-      outsideKnowledge = true,
-    } = await req.json();
+    const body = await request.json().catch(() => null);
 
-    if (!question?.trim()) {
-      return NextResponse.json({ error: "Ask a question first." }, { status: 400 });
+    const question =
+      typeof body?.question === "string" ? body.question.trim() : "";
+    const title = typeof body?.title === "string" ? body.title : "this video";
+    const summary = typeof body?.summary === "string" ? body.summary : "";
+    const transcript =
+      typeof body?.transcript === "string" ? body.transcript : "";
+    const outsideKnowledge = body?.outsideKnowledge !== false;
+
+    const history = Array.isArray(body?.history)
+      ? body.history
+          .filter(
+            (message) =>
+              message &&
+              ["user", "assistant"].includes(message.role) &&
+              typeof message.content === "string"
+          )
+          .slice(-6)
+          .map((message) => ({
+            role: message.role,
+            content: message.content.slice(0, 4000),
+          }))
+      : [];
+
+    if (!question) {
+      return NextResponse.json(
+        { error: "Ask a question first." },
+        { status: 400 }
+      );
     }
 
-    // Pull only the transcript passages most relevant to this question.
-    const passages = retrieve(question, transcript || "", 4, 3000);
+    if (!summary || !transcript) {
+      return NextResponse.json(
+        { error: "Summarize a video before asking questions." },
+        { status: 400 }
+      );
+    }
+
+    const passages = retrieve(question, transcript, 4, 3000);
 
     const rules = outsideKnowledge
       ? `- For what the video says, shows or argues: answer from the summary and excerpts.
-- For context beyond the video (why a speech is famous, who a person is, the historical background, what happened afterwards, how it is seen today): use your own general knowledge. The video does not need to mention it.
-- Work out what the video is about from its title, summary and excerpts. If you can't tell what it is, say so instead of guessing.
-- Start every paragraph with either "From the video:" (based on the transcript) or "Background:" (from your general knowledge). Keep the two in separate paragraphs.
-- Be honest about uncertainty. If you aren't sure of a date, name or fact, say so. Never invent quotes, statistics or sources, and never claim the video says something it doesn't.`
-      : `- Answer only from the summary and excerpts. If the video doesn't cover it, say so plainly.`;
+- For context beyond the video: use your general knowledge, and clearly label it as background.
+- If you cannot identify something confidently, say so instead of guessing.
+- Start each paragraph with either "From the video:" or "Background:".
+- Be honest about uncertainty. Never invent quotes, statistics or sources.`
+      : `- Answer only from the summary and excerpts. If the video does not cover it, say so plainly.
+- Start each paragraph with "From the video:".`;
 
     const system = `You help someone understand a YouTube video titled "${title}".
 
 ${rules}
-- Be concise and direct. Plain text only: no markdown symbols such as asterisks or pound signs.
+- Be concise and direct. Plain text only.
 
 SUMMARY:
-${summary}
+${summary.slice(0, 12000)}
 
 TRANSCRIPT EXCERPTS:
-${passages.map((p, i) => `[${i + 1}] ${p}`).join("\n\n")}`;
+${passages.map((passage, index) => `[${index + 1}] ${passage}`).join("\n\n")}`;
 
     const answer = await chat(
       [
         { role: "system", content: system },
-        ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+        ...history,
         { role: "user", content: question },
       ],
       { max_tokens: 800 }
     );
 
     return NextResponse.json({ answer });
-  } catch (e) {
-    return NextResponse.json({ error: e.message || "Something went wrong." }, { status: 500 });
+  } catch (error) {
+    console.error("[chat] Request failed:", error);
+
+    return NextResponse.json(
+      { error: error?.message || "Something went wrong." },
+      { status: 500 }
+    );
   }
 }
