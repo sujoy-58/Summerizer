@@ -1,13 +1,18 @@
 import { NextResponse } from "next/server";
-import { extractVideoId, getTranscript, getTitle } from "@/lib/youtube";
+import {
+  extractVideoId,
+  getTranscript,
+  getTitle
+} from "@/lib/youtube";
 import { chunkText } from "@/lib/chunk";
 import { chat } from "@/lib/llm";
 import { transcribeFromAudio } from "@/lib/audio";
 
-// Netlify synchronous functions have a 60-second execution limit.
-// This value does not increase Netlify's platform limit.
 export const runtime = "nodejs";
-export const maxDuration = 60;
+
+// Vercel Fluid Compute supports up to 300 seconds on Hobby.
+// The project must have Fluid Compute enabled.
+export const maxDuration = 300;
 
 const FORMAT = `Write the summary as plain text (no markdown symbols like ** or #), using exactly these sections:
 
@@ -44,46 +49,49 @@ export async function POST(request) {
       );
     }
 
-    let transcript;
-    let title;
+    let transcript = "";
+    let title = "";
     let method = "captions";
-    let captionsError = null;
+    let captionError = null;
 
+    // First attempt: captions.
     try {
       transcript = await getTranscript(videoId);
       title = await getTitle(videoId);
     } catch (error) {
-      captionsError = error;
+      captionError = error;
       console.warn("[summarize] Caption extraction failed:", {
-        message: error?.message,
         name: error?.name,
+        message: error?.message
       });
     }
 
+    // Second attempt: download audio and transcribe it.
     if (!transcript) {
       try {
-        const result = await transcribeFromAudio(videoId);
-        transcript = result.transcript;
-        title = result.title;
+        const audioResult = await transcribeFromAudio(videoId);
+        transcript = audioResult.transcript;
+        title = audioResult.title;
         method = "audio";
       } catch (audioError) {
         console.error("[summarize] Audio fallback failed:", {
-          message: audioError?.message,
           name: audioError?.name,
+          message: audioError?.message
         });
 
         return NextResponse.json(
           {
             error:
               `Could not retrieve captions or transcribe audio. ` +
-              `Caption error: ${captionsError?.message || "Unknown caption error"}. ` +
-              `Audio error: ${audioError?.message || "Unknown audio error"}.`,
+              `Caption error: ${captionError?.message || "Unknown caption error"}. ` +
+              `Audio error: ${audioError?.message || "Unknown audio error"}.`
           },
           { status: 422 }
         );
       }
     }
 
+    // Condense long transcripts before creating the final summary.
     let source = transcript;
 
     if (transcript.length > 12000) {
@@ -91,22 +99,22 @@ export async function POST(request) {
       const notes = [];
 
       for (let index = 0; index < chunks.length; index += 1) {
-        notes.push(
-          await chat(
-            [
-              {
-                role: "system",
-                content:
-                  "You take dense notes on one part of a video transcript. Keep every important fact, name, number and argument. Plain text bullets, no filler.",
-              },
-              {
-                role: "user",
-                content: `Part ${index + 1} of ${chunks.length}:\n\n${chunks[index]}`,
-              },
-            ],
-            { max_tokens: 700 }
-          )
+        const note = await chat(
+          [
+            {
+              role: "system",
+              content:
+                "You take dense notes on one part of a video transcript. Keep every important fact, name, number and argument. Use plain text bullets and no filler."
+            },
+            {
+              role: "user",
+              content: `Part ${index + 1} of ${chunks.length}:\n\n${chunks[index]}`
+            }
+          ],
+          { max_tokens: 700 }
         );
+
+        notes.push(note);
       }
 
       source = notes
@@ -118,12 +126,12 @@ export async function POST(request) {
       [
         {
           role: "system",
-          content: `You summarise YouTube videos accurately using only the provided material. ${FORMAT}`,
+          content: `You summarise YouTube videos accurately using only the provided material. ${FORMAT}`
         },
         {
           role: "user",
-          content: `Video title: ${title}\n\n${source}`,
-        },
+          content: `Video title: ${title}\n\n${source}`
+        }
       ],
       { max_tokens: 1400 }
     );
@@ -133,13 +141,20 @@ export async function POST(request) {
       title,
       summary,
       transcript,
-      method,
+      method
     });
   } catch (error) {
-    console.error("[summarize] Request failed:", error);
+    console.error("[summarize] Request failed:", {
+      name: error?.name,
+      message: error?.message,
+      stack: error?.stack
+    });
 
     return NextResponse.json(
-      { error: error?.message || "Something went wrong while summarizing." },
+      {
+        error:
+          error?.message || "Something went wrong while summarizing the video."
+      },
       { status: 500 }
     );
   }

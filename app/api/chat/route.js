@@ -11,8 +11,10 @@ export async function POST(request) {
 
     const question =
       typeof body?.question === "string" ? body.question.trim() : "";
-    const title = typeof body?.title === "string" ? body.title : "this video";
-    const summary = typeof body?.summary === "string" ? body.summary : "";
+    const title =
+      typeof body?.title === "string" ? body.title : "this video";
+    const summary =
+      typeof body?.summary === "string" ? body.summary : "";
     const transcript =
       typeof body?.transcript === "string" ? body.transcript : "";
     const outsideKnowledge = body?.outsideKnowledge !== false;
@@ -28,7 +30,7 @@ export async function POST(request) {
           .slice(-6)
           .map((message) => ({
             role: message.role,
-            content: message.content.slice(0, 4000),
+            content: message.content.slice(0, 4000)
           }))
       : [];
 
@@ -50,7 +52,7 @@ export async function POST(request) {
 
     const rules = outsideKnowledge
       ? `- For what the video says, shows or argues: answer from the summary and excerpts.
-- For context beyond the video: use your general knowledge, and clearly label it as background.
+- For context beyond the video: use your general knowledge and clearly label it as background.
 - If you cannot identify something confidently, say so instead of guessing.
 - Start each paragraph with either "From the video:" or "Background:".
 - Be honest about uncertainty. Never invent quotes, statistics or sources.`
@@ -66,20 +68,25 @@ SUMMARY:
 ${summary.slice(0, 12000)}
 
 TRANSCRIPT EXCERPTS:
-${passages.map((passage, index) => `[${index + 1}] ${passage}`).join("\n\n")}`;
+${passages
+  .map((passage, index) => `[${index + 1}] ${passage}`)
+  .join("\n\n")}`;
 
     const answer = await chat(
       [
         { role: "system", content: system },
         ...history,
-        { role: "user", content: question },
+        { role: "user", content: question }
       ],
       { max_tokens: 800 }
     );
 
     return NextResponse.json({ answer });
   } catch (error) {
-    console.error("[chat] Request failed:", error);
+    console.error("[chat] Request failed:", {
+      name: error?.name,
+      message: error?.message
+    });
 
     return NextResponse.json(
       { error: error?.message || "Something went wrong." },
